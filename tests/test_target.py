@@ -24,7 +24,8 @@ class TestEMATarget(unittest.TestCase):
         block1 = Block(index=1, previous_hash=chain.last_block.hash, transactions=[], timestamp=ts, target=chain.current_target, state_root=chain.state.state_root())
         mined_block1 = mine_block(block1)
         self.assertEqual(chain.add_block(mined_block1), ValidationStatus.VALID)
-        expected_target_fast = (start_target * 500) // 1000
+        # A 50 percent drop is outside the 25 percent bound, so the target falls by 25 percent.
+        expected_target_fast = (start_target * 75) // 100
         self.assertEqual(chain.current_target, expected_target_fast)
         
         # Slow mining: timestamp 5000ms apart
@@ -34,7 +35,8 @@ class TestEMATarget(unittest.TestCase):
         block2 = Block(index=2, previous_hash=chain.last_block.hash, transactions=[], timestamp=ts, target=chain.current_target, state_root=chain.state.state_root())
         mined_block2 = mine_block(block2)
         self.assertEqual(chain.add_block(mined_block2), ValidationStatus.VALID)
-        expected_target_slow = (expected_target_fast * 2750) // 1000
+        # The unbounded step would more than double the target, so it rises by 25 percent.
+        expected_target_slow = (expected_target_fast * 125) // 100
         self.assertEqual(chain.current_target, expected_target_slow)
 
     def test_reorg_target_validation(self):
@@ -60,7 +62,8 @@ class TestEMATarget(unittest.TestCase):
         mine_block(block1)
         chain2.add_block(block1)
         
-        expected_target_fast = (start_target * 500) // 1000
+        # A 50 percent drop is outside the 25 percent bound, so the target falls by 25 percent.
+        expected_target_fast = (start_target * 75) // 100
         self.assertEqual(chain2.current_target, expected_target_fast)
         
         # Reorg chain1 to chain2
