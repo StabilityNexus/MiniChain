@@ -28,6 +28,10 @@ from .chain import Blockchain, validate_block_link_and_hash
 
 logger = logging.getLogger(__name__)
 
+
+class InvalidDifficultyMetadata(ValueError):
+    """SQLite difficulty metadata is present but not a usable number."""
+
 _DB_FILE = "data.db"
 _LEGACY_DATA_FILE = "data.json"
 
@@ -81,6 +85,8 @@ def load(path: str = ".") -> Blockchain:
     if os.path.exists(db_path):
         try:
             snapshot = _load_snapshot_from_sqlite(db_path)
+        except InvalidDifficultyMetadata:
+            raise
         except ValueError:
             if not os.path.exists(legacy_path):
                 raise
@@ -296,7 +302,7 @@ def _load_snapshot_from_sqlite(db_path: str) -> dict[str, Any]:
             elif row["key"] == "alpha":
                 snapshot["alpha"] = float(row["value"])
     except (TypeError, ValueError) as exc:
-        raise ValueError(invalid) from exc
+        raise InvalidDifficultyMetadata(invalid) from exc
     return snapshot
 
 

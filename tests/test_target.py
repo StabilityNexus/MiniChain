@@ -25,7 +25,7 @@ class TestEMATarget(unittest.TestCase):
         mined_block1 = mine_block(block1)
         self.assertEqual(chain.add_block(mined_block1), ValidationStatus.VALID)
         # A 50 percent drop is outside the 25 percent bound, so the target falls by 25 percent.
-        expected_target_fast = (start_target * 75) // 100
+        expected_target_fast = (start_target * 75 + 99) // 100
         self.assertEqual(chain.current_target, expected_target_fast)
         
         # Slow mining: timestamp 5000ms apart
@@ -63,7 +63,7 @@ class TestEMATarget(unittest.TestCase):
         chain2.add_block(block1)
         
         # A 50 percent drop is outside the 25 percent bound, so the target falls by 25 percent.
-        expected_target_fast = (start_target * 75) // 100
+        expected_target_fast = (start_target * 75 + 99) // 100
         self.assertEqual(chain2.current_target, expected_target_fast)
         
         # Reorg chain1 to chain2

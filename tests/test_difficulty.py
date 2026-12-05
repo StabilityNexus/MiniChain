@@ -1,5 +1,6 @@
 """Bounds, floor, and restart behavior of the per-block difficulty EMA."""
 
+import json
 import os
 import shutil
 import sqlite3
@@ -9,7 +10,7 @@ import unittest
 from minichain import Block, Blockchain
 from minichain.chain import validate_difficulty_config
 from minichain.network_config import MAX_TARGET
-from minichain.persistence import load, save
+from minichain.persistence import InvalidDifficultyMetadata, load, save
 from minichain.pow import mine_block
 from minichain.validators import ValidationStatus
 
@@ -48,7 +49,7 @@ class TestDifficultyBounds(unittest.TestCase):
         chain = self._chain()
         start = chain.current_target
         _mine(chain, 1)
-        self.assertEqual(chain.current_target, start * 75 // 100)
+        self.assertEqual(chain.current_target, (start * 75 + 99) // 100)
         capped = chain.current_target
         _mine(chain, 10_000_000)
         self.assertEqual(chain.current_target, capped * 125 // 100)
@@ -100,6 +101,32 @@ class TestDifficultyBounds(unittest.TestCase):
                 load(path=tmpdir)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_unreadable_difficulty_metadata_does_not_load_legacy_json(self):
+        chain = Blockchain()
+        tmpdir = tempfile.mkdtemp()
+        try:
+            save(chain, path=tmpdir)
+            db_path = os.path.join(tmpdir, "data.db")
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE metadata SET value = ? WHERE key = 'alpha'",
+                    ("invalid",),
+                )
+            with open(os.path.join(tmpdir, "data.json"), "w", encoding="utf-8") as handle:
+                json.dump({"chain": [chain.chain[0].to_dict()], "state": {}}, handle)
+            with self.assertRaises(InvalidDifficultyMetadata):
+                load(path=tmpdir)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_small_target_cannot_drop_by_more_than_25_percent(self):
+        chain = Blockchain()
+        chain.target_block_time = 1000
+        chain.genesis_target = 3
+        chain.chain[0].target = 3
+        new_target = chain._next_target(3, 1)
+        self.assertGreaterEqual(new_target * 100, 3 * 75)
 
     def test_config_validation(self):
         self.assertEqual(validate_difficulty_config(1000, 0.5), (1000, 0.5))

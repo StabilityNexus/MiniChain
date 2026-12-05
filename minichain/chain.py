@@ -192,7 +192,8 @@ class Blockchain:
         from .network_config import MAX_TARGET, MIN_TARGET
 
         new_target = (target * int(avg_block_time)) // self.target_block_time
-        lower = (target * (100 - MAX_TARGET_CHANGE_PERCENT)) // 100
+        # Round the floor up so an integer step never drops by more than 25 percent.
+        lower = (target * (100 - MAX_TARGET_CHANGE_PERCENT) + 99) // 100
         upper = (target * (100 + MAX_TARGET_CHANGE_PERCENT)) // 100
         bounded = max(lower, min(upper, new_target))
 
@@ -219,7 +220,7 @@ class Blockchain:
             )
             self.current_target = self._next_target(self.current_target, self.avg_block_time)
 
-    def _apply_block(self, prev_block, block, state, target, avg_block_time):
+    def _apply_block(self, prev_block, block, state, target, avg_block_time, *, check_target=True):
         """
         Canonical block-application pipeline shared by add_block and resolve_conflicts.
         Validates `block` against `prev_block` and applies its transactions to `state`
@@ -235,7 +236,7 @@ class Blockchain:
             status = ValidationStatus.INVALID if "hash" in str(exc) else ValidationStatus.FAILED
             return status, target, avg_block_time
 
-        if block.target != target:
+        if check_target and block.target != target:
             logger.warning("Block %s rejected: Invalid target. Expected %s, got %s", block.index, target, block.target)
             return ValidationStatus.INVALID, target, avg_block_time
 
@@ -379,8 +380,15 @@ class Blockchain:
                 start_idx = 1
 
             for i in range(start_idx, len(proposed_chain)):
+                # Blocks already on this chain were accepted under the rule that
+                # mined them. Only the replacement suffix must match the rebuilt target.
                 status, temp_target, temp_avg_block_time = self._apply_block(
-                    proposed_chain[i - 1], proposed_chain[i], temp_state, temp_target, temp_avg_block_time
+                    proposed_chain[i - 1],
+                    proposed_chain[i],
+                    temp_state,
+                    temp_target,
+                    temp_avg_block_time,
+                    check_target=i >= fork_idx,
                 )
                 if hasattr(temp_state.accounts, 'commit'):
                     temp_state.accounts.commit()
