@@ -120,6 +120,37 @@ class TestDifficultyBounds(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_overlapping_reply_keeps_an_accepted_legacy_target(self):
+        chain = self._chain(alpha=1, block_time=1000)
+        _mine(chain, 1)
+        legacy_target = chain.chain[0].target // 2
+        legacy = Block(
+            index=len(chain.chain),
+            previous_hash=chain.last_block.hash,
+            transactions=[],
+            timestamp=chain.last_block.timestamp + 1,
+            target=legacy_target,
+            state_root=chain.state.state_root(),
+        )
+        mine_block(legacy)
+        chain.chain.append(legacy)
+        chain._state_snapshots.clear()
+
+        replay_target = chain._next_target(chain.current_target, 1)
+        extension = Block(
+            index=legacy.index + 1,
+            previous_hash=legacy.hash,
+            transactions=[],
+            timestamp=legacy.timestamp + 1000,
+            target=replay_target,
+            state_root=chain.state.state_root(),
+        )
+        mine_block(extension)
+
+        success, _orphans = chain.resolve_conflicts([legacy, extension])
+        self.assertTrue(success)
+        self.assertEqual(chain.last_block.hash, extension.hash)
+
     def test_small_target_cannot_drop_by_more_than_25_percent(self):
         chain = Blockchain()
         chain.target_block_time = 1000

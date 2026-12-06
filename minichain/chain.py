@@ -379,16 +379,22 @@ class Blockchain:
                 temp_state.restore(self._genesis_state_snapshot)
                 start_idx = 1
 
+            # The reply can start before the blocks actually diverge. Identical
+            # prefix blocks were already accepted, so only the new suffix is
+            # checked against the rebuilt target.
+            diverge = 0
+            shared = min(len(self.chain), len(proposed_chain))
+            while diverge < shared and self.chain[diverge].hash == proposed_chain[diverge].hash:
+                diverge += 1
+
             for i in range(start_idx, len(proposed_chain)):
-                # Blocks already on this chain were accepted under the rule that
-                # mined them. Only the replacement suffix must match the rebuilt target.
                 status, temp_target, temp_avg_block_time = self._apply_block(
                     proposed_chain[i - 1],
                     proposed_chain[i],
                     temp_state,
                     temp_target,
                     temp_avg_block_time,
-                    check_target=i >= fork_idx,
+                    check_target=i >= diverge,
                 )
                 if hasattr(temp_state.accounts, 'commit'):
                     temp_state.accounts.commit()
