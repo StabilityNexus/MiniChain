@@ -11,6 +11,24 @@ from .network_config import MAX_FUTURE_BLOCK_TIME_MS
 
 logger = logging.getLogger(__name__)
 
+MAX_TARGET_CHANGE_PERCENT = 25
+MIN_DIFFICULTY_FLOOR_DIVISOR = 4
+
+
+def validate_difficulty_config(target_block_time, alpha):
+    """Reject a block-time or EMA weight that cannot be used for consensus."""
+    if isinstance(target_block_time, bool) or not isinstance(target_block_time, int) or target_block_time <= 0:
+        raise ValueError(f"target_block_time must be a positive integer, got {target_block_time!r}")
+    if isinstance(alpha, bool):
+        raise ValueError(f"alpha must be a number in (0, 1], got {alpha!r}")
+    try:
+        alpha_value = float(alpha)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"alpha must be a number in (0, 1], got {alpha!r}") from exc
+    if not (0 < alpha_value <= 1):
+        raise ValueError(f"alpha must be a number in (0, 1], got {alpha!r}")
+    return target_block_time, alpha_value
+
 
 def validate_block_link_and_hash(previous_block, block):
     if block.previous_hash != previous_block.hash:
@@ -104,9 +122,16 @@ class Blockchain:
             logger.error("Genesis target out of bounds: %s", self.current_target)
             sys.exit(1)
         
-        self.target_block_time = config.get("target_block_time", 10000)
-        self.alpha = config.get("alpha", 0.1)
+        try:
+            self.target_block_time, self.alpha = validate_difficulty_config(
+                config.get("target_block_time", 10000),
+                config.get("alpha", 0.1),
+            )
+        except ValueError as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
         self.avg_block_time = self.target_block_time
+        self.genesis_target = self.current_target
         
         genesis_block = Block(
             index=0,
@@ -158,17 +183,44 @@ class Blockchain:
         return sum((1 << 256) // (block.target or 1) for block in chain_list)
 
     def _next_target(self, target, avg_block_time):
-        """Advance the EMA target control after a block, returning the new value."""
-        from .network_config import MAX_TARGET, MIN_TARGET
-        
-        # Proportional difficulty adjustment:
-        # If blocks are too slow (avg_block_time > target_block_time), the target INCREASES (easier)
-        # If blocks are too fast (avg_block_time < target_block_time), the target DECREASES (harder)
-        new_target = (target * int(avg_block_time)) // self.target_block_time
-        
-        return max(MIN_TARGET, min(MAX_TARGET, new_target))
+        """Advance the EMA target control after a block, returning the new value.
 
-    def _apply_block(self, prev_block, block, state, target, avg_block_time):
+        One interval cannot move the target by more than 25 percent, and the
+        target cannot rise above four times the genesis target. A larger target
+        is an easier block, so that cap is a minimum difficulty.
+        """
+        from .network_config import MAX_TARGET, MIN_TARGET
+
+        new_target = (target * int(avg_block_time)) // self.target_block_time
+        # Round the floor up so an integer step never drops by more than 25 percent.
+        lower = (target * (100 - MAX_TARGET_CHANGE_PERCENT) + 99) // 100
+        upper = (target * (100 + MAX_TARGET_CHANGE_PERCENT)) // 100
+        bounded = max(lower, min(upper, new_target))
+
+        genesis_target = self.chain[0].target if self.chain else self.genesis_target
+        easiest = min(MAX_TARGET, genesis_target * MIN_DIFFICULTY_FLOOR_DIVISOR)
+        bounded = min(bounded, easiest)
+        return max(MIN_TARGET, min(MAX_TARGET, bounded))
+
+    def recompute_difficulty_from_chain(self):
+        """Rebuild the EMA and the next target from canonical timestamps.
+
+        Historical block targets are not checked, so a snapshot produced by an
+        older retarget rule still loads. The next block uses the rebuilt target.
+        """
+        if not self.chain:
+            return
+        self.genesis_target = self.chain[0].target
+        self.current_target = self.chain[0].target
+        self.avg_block_time = self.target_block_time
+        for index in range(1, len(self.chain)):
+            interval = self.chain[index].timestamp - self.chain[index - 1].timestamp
+            self.avg_block_time = (
+                self.alpha * interval + (1 - self.alpha) * self.avg_block_time
+            )
+            self.current_target = self._next_target(self.current_target, self.avg_block_time)
+
+    def _apply_block(self, prev_block, block, state, target, avg_block_time, *, check_target=True):
         """
         Canonical block-application pipeline shared by add_block and resolve_conflicts.
         Validates `block` against `prev_block` and applies its transactions to `state`
@@ -184,7 +236,7 @@ class Blockchain:
             status = ValidationStatus.INVALID if "hash" in str(exc) else ValidationStatus.FAILED
             return status, target, avg_block_time
 
-        if block.target != target:
+        if check_target and block.target != target:
             logger.warning("Block %s rejected: Invalid target. Expected %s, got %s", block.index, target, block.target)
             return ValidationStatus.INVALID, target, avg_block_time
 
@@ -327,9 +379,22 @@ class Blockchain:
                 temp_state.restore(self._genesis_state_snapshot)
                 start_idx = 1
 
+            # The reply can start before the blocks actually diverge. Identical
+            # prefix blocks were already accepted, so only the new suffix is
+            # checked against the rebuilt target.
+            diverge = 0
+            shared = min(len(self.chain), len(proposed_chain))
+            while diverge < shared and self.chain[diverge].hash == proposed_chain[diverge].hash:
+                diverge += 1
+
             for i in range(start_idx, len(proposed_chain)):
                 status, temp_target, temp_avg_block_time = self._apply_block(
-                    proposed_chain[i - 1], proposed_chain[i], temp_state, temp_target, temp_avg_block_time
+                    proposed_chain[i - 1],
+                    proposed_chain[i],
+                    temp_state,
+                    temp_target,
+                    temp_avg_block_time,
+                    check_target=i >= diverge,
                 )
                 if hasattr(temp_state.accounts, 'commit'):
                     temp_state.accounts.commit()
